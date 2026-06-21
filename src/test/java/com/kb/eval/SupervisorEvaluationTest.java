@@ -175,7 +175,7 @@ class SupervisorEvaluationTest {
             int stepId = ((Number) m.getOrDefault("stepId", 0)).intValue();
             String action = (String) m.getOrDefault("action", "");
             String description = (String) m.getOrDefault("description", "");
-            Map<Object, Object> params = (Map<Object, Object>) m.getOrDefault("params", Map.of());
+            Map<String, Object> params = (Map<String, Object>) m.getOrDefault("params", Map.<String, Object>of());
             List<Integer> dependsOn = (List<Integer>) m.getOrDefault("dependsOn", List.of());
             result.add(new PlanStep(stepId, action, description, params, dependsOn));
         }

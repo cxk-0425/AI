@@ -1,0 +1,86 @@
+[
+  {
+    "toolName": "createActivity",
+    "description": "创建新的营销活动，需要活动名称、活动类型、开始时间、结束时间和活动配置。",
+    "activityTypes": "GENERAL,FULL_REDUCTION,DISCOUNT,COUPON,GIFT",
+    "actionTags": "createActivity",
+    "intentKeywords": "create,full_reduction,discount,coupon,gift",
+    "paramsJson": "{\"name\":\"活动名称\",\"activityType\":\"活动类型\",\"startTime\":\"开始时间\",\"endTime\":\"结束时间\",\"configJson\":\"活动配置JSON\"}",
+    "httpMethod": "POST",
+    "apiPath": "/api/v1/activities",
+    "riskLevel": "MEDIUM",
+    "status": "ACTIVE"
+  },
+  {
+    "toolName": "listActivities",
+    "description": "查询营销活动列表，可按活动类型、时间范围过滤。",
+    "activityTypes": "GENERAL,FULL_REDUCTION,DISCOUNT,COUPON,GIFT",
+    "actionTags": "listActivities",
+    "intentKeywords": "query",
+    "paramsJson": "{\"activityType\":\"活动类型过滤\",\"startDate\":\"开始日期\",\"endDate\":\"结束日期\"}",
+    "httpMethod": "GET",
+    "apiPath": "/api/v1/activities",
+    "riskLevel": "LOW",
+    "status": "ACTIVE"
+  },
+  {
+    "toolName": "getActivityDetail",
+    "description": "根据活动ID查询营销活动详情，包括规则、状态、参与信息。",
+    "activityTypes": "GENERAL,FULL_REDUCTION,DISCOUNT,COUPON,GIFT",
+    "actionTags": "getActivityDetail",
+    "intentKeywords": "detail,query,update",
+    "paramsJson": "{\"activityId\":\"活动ID\"}",
+    "httpMethod": "GET",
+    "apiPath": "/api/v1/activities/{activityId}",
+    "riskLevel": "LOW",
+    "status": "ACTIVE"
+  },
+  {
+    "toolName": "updateActivity",
+    "description": "更新已有活动的基本信息，如名称、结束时间、活动配置。",
+    "activityTypes": "GENERAL,FULL_REDUCTION,DISCOUNT,COUPON,GIFT",
+    "actionTags": "updateActivity",
+    "intentKeywords": "update",
+    "paramsJson": "{\"activityId\":\"活动ID\",\"name\":\"新活动名称\",\"endTime\":\"新结束时间\",\"configJson\":\"新配置JSON\"}",
+    "httpMethod": "PUT",
+    "apiPath": "/api/v1/activities/{activityId}",
+    "riskLevel": "HIGH",
+    "status": "ACTIVE"
+  },
+  {
+    "toolName": "toggleActivityStatus",
+    "description": "启用或禁用营销活动，适用于上线、下线、暂停、恢复。",
+    "activityTypes": "GENERAL,FULL_REDUCTION,DISCOUNT,COUPON,GIFT",
+    "actionTags": "toggleActivityStatus",
+    "intentKeywords": "enable,disable",
+    "paramsJson": "{\"activityId\":\"活动ID\",\"enabled\":\"true=启用，false=禁用\"}",
+    "httpMethod": "PATCH",
+    "apiPath": "/api/v1/activities/{activityId}/status",
+    "riskLevel": "HIGH",
+    "status": "ACTIVE"
+  },
+  {
+    "toolName": "createCoupon",
+    "description": "创建优惠券，通常用于 COUPON 类活动或发券场景。",
+    "activityTypes": "COUPON",
+    "actionTags": "createCoupon",
+    "intentKeywords": "coupon",
+    "paramsJson": "{\"activityId\":\"所属活动ID\",\"couponType\":\"券类型\",\"discountValue\":\"优惠值\",\"minAmount\":\"使用门槛\",\"validDays\":\"有效天数\",\"totalCount\":\"发放数量\"}",
+    "httpMethod": "POST",
+    "apiPath": "/api/v1/coupons",
+    "riskLevel": "MEDIUM",
+    "status": "ACTIVE"
+  },
+  {
+    "toolName": "configureActivityRules",
+    "description": "配置活动规则，如满减、折扣、赠品等促销规则。",
+    "activityTypes": "FULL_REDUCTION,DISCOUNT,GIFT,GENERAL",
+    "actionTags": "configureActivityRules",
+    "intentKeywords": "rule,full_reduction,discount,gift",
+    "paramsJson": "{\"activityId\":\"活动ID\",\"ruleType\":\"规则类型\",\"ruleDescription\":\"规则描述\",\"ruleConfigJson\":\"规则配置JSON\"}",
+    "httpMethod": "POST",
+    "apiPath": "/api/v1/activities/{activityId}/rules",
+    "riskLevel": "MEDIUM",
+    "status": "ACTIVE"
+  }
+]

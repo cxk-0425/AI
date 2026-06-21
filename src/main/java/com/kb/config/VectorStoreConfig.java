@@ -38,7 +38,7 @@ public class VectorStoreConfig {
     public VectorStore docVectorStore(JdbcTemplate jdbcTemplate, EmbeddingModel embeddingModel) {
         return PgVectorStore.builder(jdbcTemplate, embeddingModel)
                 .schemaName("public")
-                .tableName("vector_store")
+                .vectorTableName("vector_store")
                 .dimensions(dimensions)
                 .distanceType(PgVectorStore.PgDistanceType.COSINE_DISTANCE)
                 .indexType(PgVectorStore.PgIndexType.HNSW)
@@ -55,7 +55,7 @@ public class VectorStoreConfig {
     public VectorStore sopVectorStore(JdbcTemplate jdbcTemplate, EmbeddingModel embeddingModel) {
         return PgVectorStore.builder(jdbcTemplate, embeddingModel)
                 .schemaName("public")
-                .tableName("sop_vector_store")
+                .vectorTableName("sop_vector_store")
                 .dimensions(dimensions)
                 .distanceType(PgVectorStore.PgDistanceType.COSINE_DISTANCE)
                 .indexType(PgVectorStore.PgIndexType.HNSW)

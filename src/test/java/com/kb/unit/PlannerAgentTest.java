@@ -2,6 +2,7 @@ package com.kb.unit;
 
 import com.kb.agent.PlannerAgent;
 import com.kb.agent.PlanStep;
+import com.kb.agent.ReplanFeedback;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -12,9 +13,11 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.Mockito.*;
 
 /**
@@ -72,6 +75,8 @@ class PlannerAgentTest {
         assertThat(steps.get(0).stepId()).isEqualTo(1);
         assertThat(steps.get(0).action()).isEqualTo("createActivity");
         assertThat(steps.get(1).action()).isEqualTo("configureActivityRules");
+        verify(mockRequestSpec).system(contains("本次候选 MCP 工具"));
+        verify(mockRequestSpec).system(contains("FULL_REDUCTION"));
     }
 
     @Test
@@ -209,6 +214,37 @@ class PlannerAgentTest {
 
         assertThat(steps).hasSize(2);
         assertThat(steps.get(1).action()).isEqualTo("createCoupon");
+    }
+
+    @Test
+    @DisplayName("replan() 应将原计划和 Supervisor 修改意见放入 user prompt")
+    void replan_withFeedback_shouldIncludeOriginalPlanAndSupervisorAdviceInPrompt() {
+        String jsonResponse = """
+                [
+                  {"stepId":1,"action":"createActivity","description":"创建活动","params":{},"dependsOn":[]},
+                  {"stepId":2,"action":"configureActivityRules","description":"补充规则","params":{},"dependsOn":[1]}
+                ]
+                """;
+        when(mockCallSpec.content()).thenReturn(jsonResponse);
+        ReplanFeedback feedback = new ReplanFeedback(
+                List.of(new PlanStep(1, "createActivity", "创建活动", Map.of(), List.of())),
+                List.of("缺少 configureActivityRules：用户提到满100减20"),
+                List.of("满减优惠金额必须小于门槛金额"),
+                List.of("活动名称不完整"),
+                "规则分 0.65，对齐分 0.72",
+                0.65,
+                0.72,
+                0.50,
+                0.90,
+                0.69
+        );
+
+        plannerAgent.replan("创建满减活动，满100减20", "SOP上下文", feedback);
+
+        verify(mockRequestSpec).user(contains("原始执行计划 JSON"));
+        verify(mockRequestSpec).user(contains("缺少 configureActivityRules"));
+        verify(mockRequestSpec).user(contains("满减优惠金额必须小于门槛金额"));
+        verify(mockRequestSpec).user(contains("规则分：0.65"));
     }
 
     @Test

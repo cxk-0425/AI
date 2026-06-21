@@ -36,7 +36,7 @@ import java.util.concurrent.Executors;
  * 用户 Query
  *   └─▶ IntentClassifierService（BERT + LLM 降级）
  *         ├─ QUERY  ──▶ ChatService.streamChat（原有 RAG 问答路径）
- *         └─ CONFIG ──▶ ConfigAgentOrchestrator（SOP → Planner → Supervisor → Skill → MCP 调用）
+     *         └─ CONFIG ──▶ ConfigAgentOrchestrator（SOP → Planner → Supervisor → Skill → MCP 调用）
  * </pre>
  */
 @Slf4j
@@ -53,7 +53,7 @@ public class ChatController {
     private final ConfigAgentOrchestrator configAgentOrchestrator;
 
     /** 专用线程池处理 SSE 流式任务（避免阻塞 Web 容器线程） */
-    private final ExecutorService sseExecutor = Executors.newVirtualThreadPerTaskExecutor();
+    private final ExecutorService sseExecutor = Executors.newCachedThreadPool();
 
     /**
      * 流式问答（SSE，含意图路由）

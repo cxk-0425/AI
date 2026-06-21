@@ -96,7 +96,38 @@ CREATE OR REPLACE TRIGGER trg_mcp_call_log_updated_at
     FOR EACH ROW EXECUTE FUNCTION update_updated_at();
 
 -- ============================================================
--- 10. SOP 向量存储表（由 Spring AI PgVectorStore 自动创建）
+-- 10. MCP 工具定义表
+-- 工具元数据、活动类型、参数 schema 和 HTTP 端点信息都存库，
+-- ToolRegistry 启动时从此表加载 ACTIVE 工具。
+-- ============================================================
+CREATE TABLE IF NOT EXISTS mcp_tool_definition (
+    id                   UUID PRIMARY KEY,
+    tool_name            VARCHAR(128) NOT NULL UNIQUE,
+    description          TEXT         NOT NULL,
+    activity_types       TEXT,
+    action_tags          TEXT,
+    intent_keywords      TEXT,
+    params_json          TEXT,
+    http_method          VARCHAR(16),
+    api_path             VARCHAR(512),
+    request_schema_json  TEXT,
+    response_schema_json TEXT,
+    risk_level           VARCHAR(32),
+    version              INTEGER      DEFAULT 1,
+    status               VARCHAR(32)  DEFAULT 'ACTIVE',
+    created_at           TIMESTAMP    DEFAULT NOW(),
+    updated_at           TIMESTAMP    DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_mcp_tool_definition_status ON mcp_tool_definition(status);
+CREATE INDEX IF NOT EXISTS idx_mcp_tool_definition_tool_name ON mcp_tool_definition(tool_name);
+
+CREATE OR REPLACE TRIGGER trg_mcp_tool_definition_updated_at
+    BEFORE UPDATE ON mcp_tool_definition
+    FOR EACH ROW EXECUTE FUNCTION update_updated_at();
+
+-- ============================================================
+-- 11. SOP 向量存储表（由 Spring AI PgVectorStore 自动创建）
 -- sop_vector_store 表将在首次启动时通过 initialize-schema=true 自动建立
 -- 以下注释仅用于文档说明，无需手动执行
 -- ============================================================
@@ -108,3 +139,79 @@ CREATE OR REPLACE TRIGGER trg_mcp_call_log_updated_at
 --     embedding vector(1536)
 -- );
 -- CREATE INDEX ON sop_vector_store USING HNSW (embedding vector_cosine_ops);
+
+-- ============================================================
+-- 12. Agent 执行轨迹与候选 Skill 流程
+-- 用户确认一次 CONFIG 流程成功后，系统将执行轨迹沉淀为候选 skill_workflow
+-- ============================================================
+CREATE TABLE IF NOT EXISTS agent_execution_trace (
+    id                UUID PRIMARY KEY,
+    user_query        TEXT        NOT NULL,
+    sop_sources_json  TEXT,
+    sop_matches_json  TEXT,
+    plan_steps_json   TEXT        NOT NULL,
+    execution_path    VARCHAR(32),
+    match_reason      TEXT,
+    match_confidence  DOUBLE PRECISION,
+    status            VARCHAR(32) DEFAULT 'PENDING_CONFIRMATION',
+    confirmed_at      TIMESTAMP,
+    created_at        TIMESTAMP   DEFAULT NOW(),
+    updated_at        TIMESTAMP   DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS skill_workflow (
+    id                   UUID PRIMARY KEY,
+    source_execution_id  UUID        NOT NULL UNIQUE,
+    intent_signature     VARCHAR(256) NOT NULL,
+    user_query           TEXT        NOT NULL,
+    sop_sources_json     TEXT,
+    sop_matches_json     TEXT,
+    plan_steps_json      TEXT        NOT NULL,
+    actions_signature    VARCHAR(512) NOT NULL,
+    status               VARCHAR(32) DEFAULT 'CANDIDATE',
+    hit_count            INTEGER     DEFAULT 0,
+    last_used_at         TIMESTAMP,
+    created_at           TIMESTAMP   DEFAULT NOW(),
+    updated_at           TIMESTAMP   DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS sop_skill_binding (
+    id                  UUID PRIMARY KEY,
+    sop_doc_id          VARCHAR(128),
+    sop_chunk_id        VARCHAR(256) NOT NULL,
+    sop_node_id         VARCHAR(256),
+    skill_workflow_id   UUID         NOT NULL,
+    actions_signature   VARCHAR(512),
+    binding_type        VARCHAR(32)  DEFAULT 'CONFIRMED',
+    confidence          DOUBLE PRECISION,
+    status              VARCHAR(32)  DEFAULT 'ACTIVE',
+    hit_count           INTEGER      DEFAULT 0,
+    last_used_at        TIMESTAMP,
+    created_at          TIMESTAMP    DEFAULT NOW(),
+    updated_at          TIMESTAMP    DEFAULT NOW(),
+    CONSTRAINT uk_sop_skill_binding_chunk_skill UNIQUE (sop_chunk_id, skill_workflow_id)
+);
+
+ALTER TABLE agent_execution_trace
+    ADD COLUMN IF NOT EXISTS sop_matches_json TEXT;
+
+ALTER TABLE skill_workflow
+    ADD COLUMN IF NOT EXISTS sop_matches_json TEXT;
+
+CREATE INDEX IF NOT EXISTS idx_agent_execution_trace_status ON agent_execution_trace(status);
+CREATE INDEX IF NOT EXISTS idx_skill_workflow_status ON skill_workflow(status);
+CREATE INDEX IF NOT EXISTS idx_skill_workflow_intent_signature ON skill_workflow(intent_signature);
+CREATE INDEX IF NOT EXISTS idx_sop_skill_binding_chunk ON sop_skill_binding(sop_chunk_id, status);
+CREATE INDEX IF NOT EXISTS idx_sop_skill_binding_skill ON sop_skill_binding(skill_workflow_id);
+
+CREATE OR REPLACE TRIGGER trg_agent_execution_trace_updated_at
+    BEFORE UPDATE ON agent_execution_trace
+    FOR EACH ROW EXECUTE FUNCTION update_updated_at();
+
+CREATE OR REPLACE TRIGGER trg_skill_workflow_updated_at
+    BEFORE UPDATE ON skill_workflow
+    FOR EACH ROW EXECUTE FUNCTION update_updated_at();
+
+CREATE OR REPLACE TRIGGER trg_sop_skill_binding_updated_at
+    BEFORE UPDATE ON sop_skill_binding
+    FOR EACH ROW EXECUTE FUNCTION update_updated_at();

@@ -1,6 +1,6 @@
 package com.kb.agent;
 
-import com.kb.mcp.MarketingMcpTools;
+import com.kb.mcp.DynamicMcpToolProvider;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.stereotype.Service;
@@ -8,6 +8,7 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.io.IOException;
 import java.util.List;
+import java.util.UUID;
 
 /**
  * Skill Agent — MCP 工具参数提取 + Tool Calling 执行
@@ -19,7 +20,7 @@ import java.util.List;
  *   <li>将每个步骤的执行结果通过 SSE 推送到前端</li>
  * </ol>
  * <p>
- * 核心机制：将 {@link MarketingMcpTools} 中的 @Tool 方法注册到 ChatClient，
+ * 核心机制：每次执行步骤时从工具注册表动态加载 ACTIVE 工具，
  * LLM 会根据步骤 description 自主选择并调用正确的工具，完成参数绑定。
  *
  * 上游：{@link ConfigAgentOrchestrator}
@@ -30,11 +31,11 @@ public class SkillAgent {
 
     /** 绑定了 MCP 工具的专用 ChatClient */
     private final ChatClient skillChatClient;
+    private final DynamicMcpToolProvider dynamicMcpToolProvider;
 
-    public SkillAgent(ChatClient.Builder builder, MarketingMcpTools mcpTools) {
-        this.skillChatClient = builder
-                .defaultTools(mcpTools) // 注册所有 @Tool 方法
-                .build();
+    public SkillAgent(ChatClient.Builder builder, DynamicMcpToolProvider dynamicMcpToolProvider) {
+        this.skillChatClient = builder.build();
+        this.dynamicMcpToolProvider = dynamicMcpToolProvider;
     }
 
     /**
@@ -44,6 +45,17 @@ public class SkillAgent {
      * @param emitter SSE 推送通道
      */
     public void execute(List<PlanStep> steps, SseEmitter emitter) {
+        execute(steps, emitter, null);
+    }
+
+    /**
+     * 按步骤顺序执行 MCP 工具调用，并通过 SSE 实时推送进度
+     *
+     * @param steps       执行步骤列表
+     * @param emitter     SSE 推送通道
+     * @param executionId 本次执行轨迹 ID，用于前端确认成功后沉淀 Skill
+     */
+    public void execute(List<PlanStep> steps, SseEmitter emitter, UUID executionId) {
         log.info("[SkillAgent] 开始执行 {} 个步骤", steps.size());
 
         for (PlanStep step : steps) {
@@ -68,7 +80,7 @@ public class SkillAgent {
         }
 
         // 所有步骤完成
-        sendDoneEvent(emitter, steps.size());
+        sendDoneEvent(emitter, steps.size(), executionId);
     }
 
     // ======================== 私有方法 ========================
@@ -89,6 +101,7 @@ public class SkillAgent {
                         5. 摘要格式：[成功/失败] 操作描述，如有ID则附上
                         """)
                 .user(stepInstruction)
+                .toolCallbacks(dynamicMcpToolProvider.activeToolCallbacks())
                 .call()
                 .content();
     }
@@ -148,13 +161,14 @@ public class SkillAgent {
         }
     }
 
-    private void sendDoneEvent(SseEmitter emitter, int totalSteps) {
+    private void sendDoneEvent(SseEmitter emitter, int totalSteps, UUID executionId) {
         try {
+            String executionIdJson = executionId == null ? "null" : "\"" + executionId + "\"";
             emitter.send(SseEmitter.event()
                     .name("agent-done")
                     .data("""
-                            {"message":"所有步骤执行完成","totalSteps":%d}
-                            """.formatted(totalSteps).trim()));
+                            {"message":"所有步骤执行完成","totalSteps":%d,"executionId":%s,"requiresConfirmation":%s}
+                            """.formatted(totalSteps, executionIdJson, executionId != null).trim()));
             emitter.complete();
         } catch (IOException e) {
             log.warn("[SkillAgent] 发送 agent-done 事件失败", e);

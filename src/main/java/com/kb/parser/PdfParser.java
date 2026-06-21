@@ -1,6 +1,7 @@
 package com.kb.parser;
 
 import lombok.extern.slf4j.Slf4j;
+import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.text.PDFTextStripper;
 import org.springframework.stereotype.Component;
@@ -19,7 +20,7 @@ public class PdfParser implements DocumentParser {
     @Override
     public String parse(InputStream inputStream, String filename) {
         log.info("[PdfParser] 开始解析 PDF: {}", filename);
-        try (PDDocument document = PDDocument.load(inputStream)) {
+        try (PDDocument document = Loader.loadPDF(inputStream.readAllBytes())) {
             PDFTextStripper stripper = new PDFTextStripper();
             stripper.setSortByPosition(true);
             String text = stripper.getText(document);

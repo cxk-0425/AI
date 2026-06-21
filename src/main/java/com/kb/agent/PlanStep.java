@@ -18,7 +18,7 @@ public record PlanStep(
 
         /**
          * 对应的 MCP 工具名称，如：createActivity、createCoupon
-         * 与 MarketingMcpTools 中的方法名对应
+         * 与工具注册表中的 toolName 对应
          */
         String action,
 

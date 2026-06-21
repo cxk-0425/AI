@@ -117,7 +117,7 @@ public class HybridSearchService {
             // 相似度分数：排名第 i 名，分数 = 1 - (i / vectorTopK)
             double score = 1.0 - ((double) i / docs.size());
             scores.put(id, score);
-            doc.setMetadataProperty("_hybrid_score_vector", score);
+            doc.getMetadata().put("_hybrid_score_vector", score);
         }
 
         log.debug("[HybridSearch] 向量检索命中 {} 个结果", docs.size());
@@ -295,7 +295,7 @@ public class HybridSearchService {
             Document doc = docMap.get(id);
             if (doc != null) {
                 // 添加混合检索分数到 metadata
-                doc.setMetadataProperty("_hybrid_score", scoreMap.get(id));
+                doc.getMetadata().put("_hybrid_score", scoreMap.get(id));
                 results.add(doc);
             }
         }

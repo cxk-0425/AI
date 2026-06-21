@@ -16,6 +16,6 @@ import org.springframework.context.annotation.Configuration;
  */
 @Configuration
 public class EmbeddingConfig {
-    // auto-configured by spring-ai-openai-spring-boot-starter
+    // auto-configured by spring-ai-starter-model-openai
     // EmbeddingModel is available via @Autowired
 }

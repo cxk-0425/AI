@@ -1,6 +1,7 @@
 package com.kb.mcp;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.kb.model.McpToolDefinition;
 import com.kb.token.TokenRefreshException;
 import com.kb.token.TokenRefreshService;
 import lombok.extern.slf4j.Slf4j;
@@ -8,16 +9,24 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
+import org.springframework.util.CollectionUtils;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.util.UriUtils;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * 营销活动 API 客户端
  * <p>
- * 将外部营销平台接口封装为 Java 方法，供 MarketingMcpTools 调用。
+ * 将外部营销平台接口封装为 Java 方法，供动态 MCP 工具调用。
  * <p>
  * <b>鉴权模式（改造后）</b>：
  * <ul>
@@ -30,6 +39,8 @@ import java.util.Map;
 @Slf4j
 @Component
 public class MarketingApiClient {
+
+    private static final Pattern PATH_VARIABLE_PATTERN = Pattern.compile("\\{([A-Za-z][A-Za-z0-9_]*)}");
 
     /** 无状态 RestClient 基础构建器（不携带 Token，动态注入） */
     private final RestClient.Builder restClientBuilder;
@@ -51,6 +62,31 @@ public class MarketingApiClient {
     }
 
     // ─── 对外业务接口 ──────────────────────────────────────────────────────────
+
+    /**
+     * 执行工具注册表中的 HTTP 工具定义。
+     */
+    public String executeTool(McpToolDefinition definition, Map<String, Object> args) {
+        if (definition == null) {
+            return errorJson("工具定义为空");
+        }
+        Map<String, Object> safeArgs = args == null ? Map.of() : args;
+        String method = definition.getHttpMethod() == null
+                ? "POST"
+                : definition.getHttpMethod().trim().toUpperCase(java.util.Locale.ROOT);
+        String resolvedPath = resolvePath(definition.getApiPath(), safeArgs);
+        Map<String, Object> requestParams = nonPathParams(definition.getApiPath(), safeArgs);
+        log.info("[MarketingApiClient] 执行动态工具 {} {} {}", definition.getToolName(), method, resolvedPath);
+
+        return executeWithTokenRetry(definition.getToolName(), () -> switch (method) {
+            case "GET" -> executeGet(resolvedPath, requestParams);
+            case "POST" -> executeBodyRequest("POST", resolvedPath, requestParams);
+            case "PUT" -> executeBodyRequest("PUT", resolvedPath, requestParams);
+            case "PATCH" -> executeBodyRequest("PATCH", resolvedPath, requestParams);
+            case "DELETE" -> executeDelete(resolvedPath, requestParams);
+            default -> throw new IllegalArgumentException("不支持的 HTTP 方法: " + method);
+        });
+    }
 
     /**
      * 创建营销活动
@@ -236,6 +272,92 @@ public class MarketingApiClient {
         String safeMsg = message == null ? "unknown error" :
                 message.replace("\"", "'").replace("\n", " ");
         return "{\"success\":false,\"message\":\"" + safeMsg + "\"}";
+    }
+
+    private String executeGet(String path, Map<String, Object> params) {
+        return restClientWithToken().get()
+                .uri(uriBuilder -> {
+                    var builder = uriBuilder.path(path);
+                    params.forEach((key, value) -> {
+                        if (value != null && !value.toString().isBlank()) {
+                            builder.queryParam(key, value);
+                        }
+                    });
+                    return builder.build();
+                })
+                .retrieve()
+                .body(String.class);
+    }
+
+    private String executeDelete(String path, Map<String, Object> params) {
+        return restClientWithToken().delete()
+                .uri(uriBuilder -> {
+                    var builder = uriBuilder.path(path);
+                    params.forEach((key, value) -> {
+                        if (value != null && !value.toString().isBlank()) {
+                            builder.queryParam(key, value);
+                        }
+                    });
+                    return builder.build();
+                })
+                .retrieve()
+                .body(String.class);
+    }
+
+    private String executeBodyRequest(String method, String path, Map<String, Object> params) throws Exception {
+        String body = objectMapper.writeValueAsString(params);
+        RestClient.RequestBodySpec spec = switch (method) {
+            case "POST" -> restClientWithToken().post().uri(path);
+            case "PUT" -> restClientWithToken().put().uri(path);
+            case "PATCH" -> restClientWithToken().patch().uri(path);
+            default -> throw new IllegalArgumentException("不支持 body 的 HTTP 方法: " + method);
+        };
+        return spec.body(body).retrieve().body(String.class);
+    }
+
+    private String resolvePath(String apiPath, Map<String, Object> args) {
+        if (apiPath == null || apiPath.isBlank()) {
+            throw new IllegalArgumentException("apiPath 不能为空");
+        }
+        String resolved = apiPath;
+        Matcher matcher = PATH_VARIABLE_PATTERN.matcher(apiPath);
+        while (matcher.find()) {
+            String name = matcher.group(1);
+            Object value = args.get(name);
+            if (value == null || value.toString().isBlank()) {
+                throw new IllegalArgumentException("缺少路径参数: " + name);
+            }
+            resolved = resolved.replace("{" + name + "}",
+                    UriUtils.encodePathSegment(value.toString(), StandardCharsets.UTF_8));
+        }
+        return resolved;
+    }
+
+    private Map<String, Object> nonPathParams(String apiPath, Map<String, Object> args) {
+        if (CollectionUtils.isEmpty(args)) {
+            return Map.of();
+        }
+        Set<String> pathParams = pathParams(apiPath);
+        return args.entrySet().stream()
+                .filter(entry -> !pathParams.contains(entry.getKey()))
+                .collect(Collectors.toMap(
+                        Map.Entry::getKey,
+                        Map.Entry::getValue,
+                        (left, right) -> right,
+                        LinkedHashMap::new
+                ));
+    }
+
+    private Set<String> pathParams(String apiPath) {
+        if (apiPath == null || apiPath.isBlank()) {
+            return Set.of();
+        }
+        Matcher matcher = PATH_VARIABLE_PATTERN.matcher(apiPath);
+        Set<String> result = new java.util.LinkedHashSet<>();
+        while (matcher.find()) {
+            result.add(matcher.group(1));
+        }
+        return result;
     }
 
     private org.springframework.http.client.ClientHttpRequestFactory buildHttpClientFactory() {

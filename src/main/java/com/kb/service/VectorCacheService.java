@@ -194,14 +194,12 @@ public class VectorCacheService {
     public void evictExpired() {
         lock.writeLock().lock();
         try {
-            int removedCount = 0;
+            int oldSize = cache.size();
             cache.removeIf(cached -> {
                 boolean expired = cached.isExpired(ttlMinutes);
-                if (expired) {
-                    removedCount++;
-                }
                 return expired;
             });
+            int removedCount = oldSize - cache.size();
 
             if (removedCount > 0) {
                 log.info("[VectorCache] 清理过期缓存 {} 条", removedCount);

@@ -20,6 +20,7 @@ import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.when;
 
@@ -74,13 +75,13 @@ class AgentE2EEvaluationTest {
         // Mock 所有 MarketingApiClient 调用，返回成功响应
         when(marketingApiClient.createActivity(any()))
                 .thenReturn("{\"success\":true,\"id\":\"ACT_MOCK_001\",\"message\":\"活动创建成功\"}");
-        when(marketingApiClient.listActivities(any()))
+        when(marketingApiClient.listActivities(anyString(), anyString(), anyString()))
                 .thenReturn("{\"success\":true,\"data\":[{\"id\":\"ACT_001\",\"status\":\"DRAFT\"}]}");
         when(marketingApiClient.getActivityDetail(anyString()))
                 .thenReturn("{\"success\":true,\"data\":{\"id\":\"ACT_001\",\"status\":\"ACTIVE\"}}");
         when(marketingApiClient.updateActivity(anyString(), any()))
                 .thenReturn("{\"success\":true,\"message\":\"活动更新成功\"}");
-        when(marketingApiClient.toggleActivityStatus(anyString(), anyString()))
+        when(marketingApiClient.toggleActivityStatus(anyString(), anyBoolean()))
                 .thenReturn("{\"success\":true,\"message\":\"活动状态变更成功\"}");
         when(marketingApiClient.createCoupon(any()))
                 .thenReturn("{\"success\":true,\"couponId\":\"COUP_001\",\"message\":\"优惠券创建成功\"}");
@@ -187,8 +188,8 @@ class AgentE2EEvaluationTest {
         };
 
         // 异步执行 Agent 链路
-        Thread agentThread = Thread.ofVirtual().start(() ->
-                orchestrator.execute(query, emitter));
+        Thread agentThread = new Thread(() -> orchestrator.execute(query, emitter));
+        agentThread.start();
 
         // 等待完成（最多 60 秒）
         boolean completed = latch.await(60, TimeUnit.SECONDS);

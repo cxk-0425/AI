@@ -19,8 +19,10 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -306,7 +308,7 @@ public class DocumentService {
         doc = documentMetaRepository.save(doc);
 
         try {
-            List<Document> chunks = splitIntoChunks(rawText, title, doc.getId());
+            List<Document> chunks = enrichSopChunks(splitIntoChunks(rawText, title, doc.getId()), doc.getId());
             sopRagService.addDocuments(chunks);
             doc.setChunkCount(chunks.size());
             doc.setStatus(KbDocument.DocumentStatus.DONE);
@@ -353,7 +355,7 @@ public class DocumentService {
         doc = documentMetaRepository.save(doc);
 
         try {
-            List<Document> chunks = splitIntoChunks(content, safeTitle, doc.getId());
+            List<Document> chunks = enrichSopChunks(splitIntoChunks(content, safeTitle, doc.getId()), doc.getId());
             sopRagService.addDocuments(chunks);
             doc.setChunkCount(chunks.size());
             doc.setStatus(KbDocument.DocumentStatus.DONE);
@@ -421,7 +423,7 @@ public class DocumentService {
             }
 
             // 5. 文本切块（使用相同的 TokenTextSplitter 逻辑）
-            List<Document> chunks = splitIntoChunks(rawText, filename, doc.getId());
+            List<Document> chunks = enrichSopChunks(splitIntoChunks(rawText, filename, doc.getId()), doc.getId());
             log.info("[DocumentService] SOP 文档 {} 切块完成: {} 个 chunk", filename, chunks.size());
 
             // 6. 向量化并存入 sopVectorStore（通过 SopRagService）
@@ -504,6 +506,82 @@ public class DocumentService {
             result.add(new Document(chunk.getText(), meta));
         }
         return result;
+    }
+
+    private List<Document> enrichSopChunks(List<Document> chunks, UUID docId) {
+        List<Document> result = new ArrayList<>();
+        for (Document chunk : chunks) {
+            Map<String, Object> meta = new java.util.HashMap<>(chunk.getMetadata());
+            int chunkIndex = parseInt(meta.get("chunk_index"), result.size());
+            String chunkId = docId + ":" + chunkIndex;
+            meta.put("sop_doc_id", docId.toString());
+            meta.put("sop_chunk_id", chunkId);
+            meta.put("sop_node_id", buildSopNodeId(chunk.getText(), chunkIndex));
+            meta.put("actions", inferSopActions(chunk.getText()));
+            meta.put("intent_tags", inferSopIntentTags(chunk.getText()));
+            result.add(new Document(chunk.getText(), meta));
+        }
+        return result;
+    }
+
+    private String buildSopNodeId(String text, int chunkIndex) {
+        List<String> tags = inferSopIntentTags(text);
+        String prefix = tags.isEmpty() ? "general" : String.join(".", tags);
+        return prefix + ".chunk-" + chunkIndex;
+    }
+
+    private List<String> inferSopActions(String text) {
+        List<String> availableActions = List.of(
+                "createActivity",
+                "listActivities",
+                "getActivityDetail",
+                "updateActivity",
+                "toggleActivityStatus",
+                "createCoupon",
+                "configureActivityRules"
+        );
+        String lowerText = text == null ? "" : text.toLowerCase();
+        return availableActions.stream()
+                .filter(action -> lowerText.contains(action.toLowerCase()))
+                .toList();
+    }
+
+    private List<String> inferSopIntentTags(String text) {
+        Set<String> tags = new LinkedHashSet<>();
+        addTagIfPresent(text, tags, "满减", "full_reduction");
+        addTagIfPresent(text, tags, "折扣", "discount");
+        addTagIfPresent(text, tags, "打折", "discount");
+        addTagIfPresent(text, tags, "优惠券", "coupon");
+        addTagIfPresent(text, tags, "券", "coupon");
+        addTagIfPresent(text, tags, "上线", "toggle_status");
+        addTagIfPresent(text, tags, "启用", "toggle_status");
+        addTagIfPresent(text, tags, "下线", "toggle_status");
+        addTagIfPresent(text, tags, "暂停", "toggle_status");
+        addTagIfPresent(text, tags, "修改", "update");
+        addTagIfPresent(text, tags, "更新", "update");
+        addTagIfPresent(text, tags, "创建", "create");
+        addTagIfPresent(text, tags, "新建", "create");
+        return List.copyOf(tags);
+    }
+
+    private void addTagIfPresent(String text, Set<String> tags, String keyword, String tag) {
+        if (text != null && text.contains(keyword)) {
+            tags.add(tag);
+        }
+    }
+
+    private int parseInt(Object value, int fallback) {
+        if (value instanceof Number number) {
+            return number.intValue();
+        }
+        if (value instanceof String text) {
+            try {
+                return Integer.parseInt(text);
+            } catch (NumberFormatException ignored) {
+                return fallback;
+            }
+        }
+        return fallback;
     }
 
     private String getFileExtension(String filename) {

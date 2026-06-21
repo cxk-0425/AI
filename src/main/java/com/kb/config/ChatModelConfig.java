@@ -16,7 +16,7 @@ public class ChatModelConfig {
 
     /**
      * 注册全局 ChatClient Bean，后续在 Service 层注入使用。
-     * ChatModel 由 spring-ai-openai-spring-boot-starter 自动装配。
+     * ChatModel 由 spring-ai-starter-model-openai 自动装配。
      */
     @Bean
     public ChatClient chatClient(ChatClient.Builder builder) {

@@ -163,6 +163,11 @@ agent:
     max-steps: 10           # Planner 最多拆分步骤数
   supervisor:
     max-replan-count: 2     # Supervisor 触发重规划的最大次数
+    rule-block-threshold: 0.70   # 规则安全分低于此值直接重规划/阻断
+    align-replan-threshold: 0.60 # 动作/关键词对齐分低于此值直接重规划
+    align-llm-threshold: 0.85    # 对齐分低于此值且未触发硬拦截时进入 LLM 复核
+    pass-threshold: 0.88         # 规则分和对齐分综合高于此值时跳过 LLM
+    min-discount-rate: 0.50      # 折扣率下限，如 0.50 表示最低五折
 
 logging:
   level:

@@ -23,6 +23,13 @@ public record ValidationResult(
         String comment
 ) {
     /**
+     * 兼容既有调用处的 JavaBean 风格命名。
+     */
+    public boolean isComplete() {
+        return complete;
+    }
+
+    /**
      * 快捷创建"通过"结果
      */
     public static ValidationResult pass() {

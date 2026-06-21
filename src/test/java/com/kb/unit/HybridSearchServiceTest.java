@@ -150,8 +150,8 @@ class HybridSearchServiceTest {
         List<Map<String, Object>> bm25Rows = List.of(
                 Map.of("id", "doc1", "bm25_score", 0.8)
         );
-        when(mockJdbcTemplate.queryForList(anyString(), any(), any(), anyInt()))
-                .thenReturn(bm25Rows);
+        doReturn(bm25Rows).when(mockJdbcTemplate)
+                .queryForList(anyString(), any(), any(), anyInt());
 
         // 执行后结果不为空
         List<Document> results = hybridSearchService.hybridSearch("满减活动规则", 5);
@@ -171,8 +171,8 @@ class HybridSearchServiceTest {
      */
     private Document buildDoc(String id, String content) {
         Document doc = new Document(content);
-        doc.setMetadataProperty("documentId", id);
-        doc.setMetadataProperty("filename", id + ".md");
+        doc.getMetadata().put("documentId", id);
+        doc.getMetadata().put("filename", id + ".md");
         return doc;
     }
 

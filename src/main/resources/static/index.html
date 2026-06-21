@@ -117,6 +117,18 @@
   .step-item.error { border-left-color: var(--red); }
   .step-header { display: flex; align-items: center; gap: 6px; font-weight: 600; }
   .step-result { margin-top: 4px; color: var(--muted); font-size: .76rem; line-height: 1.5; }
+  .confirm-card { margin-top: 8px; padding: 9px 10px; border: 1px solid rgba(34,197,94,.35);
+    border-radius: 8px; background: rgba(34,197,94,.07); }
+  .confirm-title { font-size: .8rem; font-weight: 600; margin-bottom: 7px; }
+  .confirm-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+  .confirm-btn { border: 1px solid var(--border); background: var(--surface);
+    color: var(--text); border-radius: 6px; padding: 5px 10px; font-size: .74rem;
+    cursor: pointer; transition: all .15s; }
+  .confirm-btn.success { border-color: var(--green); color: #86efac; }
+  .confirm-btn.problem { border-color: var(--yellow); color: var(--yellow); }
+  .confirm-btn:hover:not(:disabled) { background: var(--surface-2); }
+  .confirm-btn:disabled { opacity: .6; cursor: default; }
+  .confirm-result { color: var(--muted); font-size: .72rem; margin-top: 6px; }
 
   /* Plan 展示 */
   .plan-list { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; }
@@ -521,6 +533,9 @@ async function sendQuestion() {
       const data = JSON.parse(e.data);
       agentPanel = getOrCreateAgentPanel(bubble);
       addAgentStatusRow(agentPanel, '🎉', '所有步骤执行完成', `共 ${data.totalSteps} 个步骤`);
+      if (data.requiresConfirmation && data.executionId) {
+        renderExecutionConfirmation(agentPanel, data.executionId);
+      }
       scrollToBottom();
     });
 
@@ -693,6 +708,57 @@ function updateStepItem(panel, stepId, result, success) {
   // 更新 header icon
   const header = item.querySelector('.step-header span:first-child');
   if (header) header.textContent = success ? '✅' : '❌';
+}
+
+function renderExecutionConfirmation(panel, executionId) {
+  if (!panel || panel.querySelector('.confirm-card')) return;
+
+  const card = document.createElement('div');
+  card.className = 'confirm-card';
+  card.innerHTML = `
+    <div class="confirm-title">本次流程是否符合预期？</div>
+    <div class="confirm-actions">
+      <button class="confirm-btn success" type="button">成功，沉淀为候选 Skill</button>
+      <button class="confirm-btn problem" type="button">有问题</button>
+    </div>
+    <div class="confirm-result"></div>`;
+  panel.appendChild(card);
+
+  const successBtn = card.querySelector('.confirm-btn.success');
+  const problemBtn = card.querySelector('.confirm-btn.problem');
+  const result = card.querySelector('.confirm-result');
+
+  successBtn.addEventListener('click', async () => {
+    await confirmExecutionOutcome(executionId, 'confirm-success', successBtn, problemBtn, result,
+      '已沉淀为候选 Skill，后续相似请求会优先尝试复用。');
+  });
+
+  problemBtn.addEventListener('click', async () => {
+    await confirmExecutionOutcome(executionId, 'report-problem', problemBtn, successBtn, result,
+      '已记录本次流程存在问题，不会沉淀为 Skill。');
+  });
+}
+
+async function confirmExecutionOutcome(executionId, action, primaryBtn, secondaryBtn, resultEl, successText) {
+  primaryBtn.disabled = true;
+  secondaryBtn.disabled = true;
+  resultEl.textContent = '正在记录...';
+
+  try {
+    const resp = await fetch(`${API}/api/agent/executions/${encodeURIComponent(executionId)}/${action}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' }
+    });
+    const data = await resp.json();
+    if (!resp.ok || !data.success) {
+      throw new Error(data.message || '记录失败');
+    }
+    resultEl.textContent = successText;
+  } catch (err) {
+    primaryBtn.disabled = false;
+    secondaryBtn.disabled = false;
+    resultEl.textContent = err.message || '记录失败，请稍后重试';
+  }
 }
 
 function appendMsg(role, text, id) {

@@ -1,25 +1,32 @@
 package com.kb.agent;
 
+import com.kb.service.AgentExecutionService;
 import com.kb.service.SopRagService;
+import com.kb.model.SopChunkReference;
+import com.kb.agent.rule.RuleBasedPlanValidator;
+import com.kb.agent.rule.RuleBasedValidationResult;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.ai.document.Document;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.io.IOException;
 import java.util.List;
+import java.util.UUID;
+import java.util.stream.Collectors;
 
 /**
  * 配置类操作 Agent 编排器（Orchestrator）
  * <p>
- * 当意图识别结果为 CONFIG（配置类）时，由此类负责完整的 Agent 链路调度：
- * <ol>
- *   <li>SOP RAG 检索：从 SOP 文档库中获取相关操作流程上下文</li>
- *   <li>Planner Agent：根据用户需求 + SOP 上下文，生成有序执行步骤</li>
- *   <li>Supervisor Agent：校验步骤完整性，发现缺失则触发重新规划</li>
- *   <li>Skill Agent：逐步执行 MCP 工具调用，通过 SSE 实时推送进度</li>
- * </ol>
+     * 当意图识别结果为 CONFIG（配置类）时，由此类负责完整的 Agent 链路调度：
+     * <ol>
+     *   <li>SOP RAG 检索：从 SOP 文档库中获取相关操作流程上下文</li>
+     *   <li>Planner Agent：根据用户需求 + SOP 上下文生成有序执行步骤</li>
+     *   <li>Supervisor Agent：校验 Planner 步骤完整性，发现缺失则触发重新规划</li>
+     *   <li>Skill Agent：逐步执行 MCP 工具调用，通过 SSE 实时推送进度</li>
+     * </ol>
  *
  * 上游：{@link com.kb.controller.ChatController}（意图路由后进入）
  */
@@ -32,6 +39,8 @@ public class ConfigAgentOrchestrator {
     private final PlannerAgent plannerAgent;
     private final SupervisorAgent supervisorAgent;
     private final SkillAgent skillAgent;
+    private final RuleBasedPlanValidator ruleBasedPlanValidator;
+    private final AgentExecutionService agentExecutionService;
 
     @Value("${agent.supervisor.max-replan-count:2}")
     private int maxReplanCount;
@@ -48,8 +57,10 @@ public class ConfigAgentOrchestrator {
         try {
             // ======== Step 1: SOP RAG 检索 ========
             sendStatusEvent(emitter, "rag", "正在检索 SOP 操作流程...");
-            String sopContext = sopRagService.retrieveAndBuildSopContext(userQuery);
-            List<String> sopSources = sopRagService.retrieveSopSources(userQuery);
+            List<Document> sopChunks = sopRagService.retrieveSopChunks(userQuery);
+            String sopContext = sopRagService.buildSopContext(sopChunks);
+            List<String> sopSources = extractSopSources(sopChunks);
+            List<SopChunkReference> sopMatches = sopRagService.extractChunkReferences(sopChunks);
 
             log.info("[ConfigAgentOrchestrator] SOP 检索完成，来源文档: {}", sopSources);
             sendSopSourcesEvent(emitter, sopSources);
@@ -71,7 +82,8 @@ public class ConfigAgentOrchestrator {
             sendStatusEvent(emitter, "supervisor", "正在审核执行计划完整性...");
 
             int replanCount = 0;
-            ValidationResult validation = supervisorAgent.validate(userQuery, steps);
+            PlanValidationOutcome validationOutcome = validatePlan(userQuery, steps, emitter);
+            ValidationResult validation = validationOutcome.validation();
 
             while (!validation.isComplete() && replanCount < maxReplanCount) {
                 replanCount++;
@@ -79,9 +91,13 @@ public class ConfigAgentOrchestrator {
                 sendStatusEvent(emitter, "replan",
                         String.format("发现缺失步骤，正在补充（第 %d/%d 次）...", replanCount, maxReplanCount));
 
-                steps = plannerAgent.replan(userQuery, sopContext, validation.missingSteps());
+                ReplanFeedback feedback = validationOutcome.feedback() != null
+                        ? validationOutcome.feedback()
+                        : ReplanFeedback.fromValidation(steps, validation);
+                steps = plannerAgent.replan(userQuery, sopContext, feedback);
                 sendPlanEvent(emitter, steps);
-                validation = supervisorAgent.validate(userQuery, steps);
+                validationOutcome = validatePlan(userQuery, steps, emitter);
+                validation = validationOutcome.validation();
             }
 
             if (!validation.isComplete()) {
@@ -94,8 +110,11 @@ public class ConfigAgentOrchestrator {
             }
 
             // ======== Step 4: Skill Agent — MCP 工具调用执行 ========
+            UUID executionId = agentExecutionService.createPendingExecution(
+                    userQuery, sopSources, sopMatches, steps, "PLANNER",
+                    validation.comment(), 0.0);
             sendStatusEvent(emitter, "executing", "开始执行操作步骤...");
-            skillAgent.execute(steps, emitter);
+            skillAgent.execute(steps, emitter, executionId);
 
         } catch (Exception e) {
             log.error("[ConfigAgentOrchestrator] Agent 链路执行异常", e);
@@ -104,6 +123,41 @@ public class ConfigAgentOrchestrator {
     }
 
     // ======================== SSE 事件推送工具方法 ========================
+
+    private List<String> extractSopSources(List<Document> chunks) {
+        return chunks.stream()
+                .map(doc -> (String) doc.getMetadata().getOrDefault("filename", "未知 SOP"))
+                .distinct()
+                .collect(Collectors.toList());
+    }
+
+    private PlanValidationOutcome validatePlan(String userQuery, List<PlanStep> steps, SseEmitter emitter) {
+        RuleBasedValidationResult ruleResult = ruleBasedPlanValidator.validate(userQuery, steps);
+        sendStatusEvent(emitter, "supervisor-rule", ruleResult.comment());
+
+        if (ruleResult.shouldReplan()) {
+            ValidationResult validation = ValidationResult.fail(ruleResult.missingSteps(), ruleResult.comment());
+            return new PlanValidationOutcome(validation, ReplanFeedback.fromRuleResult(steps, ruleResult));
+        }
+        if (ruleResult.passed()) {
+            return new PlanValidationOutcome(
+                    new ValidationResult(true, List.of(), ruleResult.comment()),
+                    null
+            );
+        }
+
+        sendStatusEvent(emitter, "supervisor-llm", "规则评分处于灰区，进入 LLM 复核...");
+        ValidationResult llmValidation = supervisorAgent.validate(userQuery, steps);
+        ReplanFeedback feedback = llmValidation.isComplete()
+                ? null
+                : ReplanFeedback.fromValidation(steps, llmValidation);
+        return new PlanValidationOutcome(llmValidation, feedback);
+    }
+
+    private record PlanValidationOutcome(
+            ValidationResult validation,
+            ReplanFeedback feedback
+    ) {}
 
     private void sendStatusEvent(SseEmitter emitter, String stage, String message) {
         try {

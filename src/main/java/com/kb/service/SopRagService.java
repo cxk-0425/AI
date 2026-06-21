@@ -1,6 +1,7 @@
 package com.kb.service;
 
 import com.kb.model.CachedResult;
+import com.kb.model.SopChunkReference;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.document.Document;
@@ -12,6 +13,8 @@ import org.springframework.stereotype.Service;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.LinkedHashSet;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
@@ -90,6 +93,13 @@ public class SopRagService {
     }
 
     /**
+     * 将本次命中的 SOP chunk 转成可持久化的结构化快照。
+     */
+    public List<SopChunkReference> extractChunkReferences(List<Document> chunks) {
+        return chunks.stream().map(this::toChunkReference).toList();
+    }
+
+    /**
      * 一步完成：检索 SOP + 构建流程上下文（供 PlannerAgent 使用）
      */
     public String retrieveAndBuildSopContext(String userQuery) {
@@ -113,5 +123,97 @@ public class SopRagService {
     public void addDocuments(List<Document> documents) {
         sopVectorStore.add(documents);
         log.info("[SopRagService] 已添加 {} 个文档片段到 SOP 向量库", documents.size());
+    }
+
+    private SopChunkReference toChunkReference(Document document) {
+        var metadata = document.getMetadata();
+        String filename = stringValue(metadata.getOrDefault("filename", "未知 SOP"));
+        String sopDocId = stringValue(metadata.getOrDefault("sop_doc_id", metadata.get("source")));
+        Integer chunkIndex = intValue(metadata.get("chunk_index"), 0);
+        String sopChunkId = stringValue(metadata.get("sop_chunk_id"));
+        if (sopChunkId.isBlank()) {
+            sopChunkId = sopDocId + ":" + chunkIndex;
+        }
+        String sopNodeId = stringValue(metadata.get("sop_node_id"));
+        if (sopNodeId.isBlank()) {
+            sopNodeId = filename + "#chunk-" + chunkIndex;
+        }
+        List<String> actions = stringList(metadata.get("actions"));
+        if (actions.isEmpty()) {
+            actions = inferActions(document.getText());
+        }
+        List<String> intentTags = stringList(metadata.get("intent_tags"));
+        if (intentTags.isEmpty()) {
+            intentTags = inferIntentTags(document.getText());
+        }
+        return new SopChunkReference(sopDocId, sopChunkId, sopNodeId, filename, chunkIndex, actions, intentTags);
+    }
+
+    private List<String> inferActions(String text) {
+        List<String> availableActions = List.of(
+                "createActivity",
+                "listActivities",
+                "getActivityDetail",
+                "updateActivity",
+                "toggleActivityStatus",
+                "createCoupon",
+                "configureActivityRules"
+        );
+        String lowerText = text == null ? "" : text.toLowerCase();
+        return availableActions.stream()
+                .filter(action -> lowerText.contains(action.toLowerCase()))
+                .toList();
+    }
+
+    private List<String> inferIntentTags(String text) {
+        Set<String> tags = new LinkedHashSet<>();
+        addTagIfPresent(text, tags, "满减", "full_reduction");
+        addTagIfPresent(text, tags, "折扣", "discount");
+        addTagIfPresent(text, tags, "打折", "discount");
+        addTagIfPresent(text, tags, "优惠券", "coupon");
+        addTagIfPresent(text, tags, "券", "coupon");
+        addTagIfPresent(text, tags, "上线", "toggle_status");
+        addTagIfPresent(text, tags, "启用", "toggle_status");
+        addTagIfPresent(text, tags, "下线", "toggle_status");
+        addTagIfPresent(text, tags, "暂停", "toggle_status");
+        addTagIfPresent(text, tags, "修改", "update");
+        addTagIfPresent(text, tags, "更新", "update");
+        addTagIfPresent(text, tags, "创建", "create");
+        addTagIfPresent(text, tags, "新建", "create");
+        return List.copyOf(tags);
+    }
+
+    private void addTagIfPresent(String text, Set<String> tags, String keyword, String tag) {
+        if (text != null && text.contains(keyword)) {
+            tags.add(tag);
+        }
+    }
+
+    private List<String> stringList(Object value) {
+        if (value instanceof List<?> list) {
+            return list.stream().map(this::stringValue).filter(s -> !s.isBlank()).toList();
+        }
+        if (value instanceof String text && !text.isBlank()) {
+            return List.of(text.split(",")).stream().map(String::trim).filter(s -> !s.isBlank()).toList();
+        }
+        return List.of();
+    }
+
+    private String stringValue(Object value) {
+        return value == null ? "" : String.valueOf(value);
+    }
+
+    private Integer intValue(Object value, int fallback) {
+        if (value instanceof Number number) {
+            return number.intValue();
+        }
+        if (value instanceof String text) {
+            try {
+                return Integer.parseInt(text);
+            } catch (NumberFormatException ignored) {
+                return fallback;
+            }
+        }
+        return fallback;
     }
 }

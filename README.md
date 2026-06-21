@@ -1,6 +1,6 @@
 # 营销智能助手 | Multi-Agent 企业知识库系统
 
-> 基于 **Spring AI 1.0 + PGVector** 构建的企业级 Multi-Agent 营销智能系统，支持 **BERT/LLM 双层意图识别**、**双路由 RAG**、**Planner→Supervisor→Skill Agent 链**、**MCP 工具自动调用**、**向量+BM25混合检索**、**三种文档录入方式**、**Redis 分布式 Token 缓存**、**SSE 流式输出**，以及配套的**全栈 AI 评测体系**。
+> 基于 **Spring AI 1.0 + PGVector** 构建的企业级 Multi-Agent 营销智能系统，支持 **BERT/LLM 双层意图识别**、**双路由 RAG**、**SOP→Planner→Supervisor→Skill Agent 链**、**MCP 工具自动调用**、**向量+全文混合检索**、**三种文档录入方式**、**用户确认后的 Skill 沉淀**、**Redis 分布式 Token 缓存**、**SSE 流式输出**，以及配套的**全栈 AI 评测体系**。
 
 ---
 
@@ -13,7 +13,7 @@
 └────────────────────────────┬────────────────────────────────────┘
                              │ HTTP / SSE
 ┌────────────────────────────▼────────────────────────────────────┐
-│              ChatController  (Port 8080 · VirtualThread)        │
+│              ChatController  (Port 8080 · SSE Executor)         │
 │                  意图识别 + 路由分发 + SSE 推送                  │
 └──────┬──────────────────────────────────────────┬───────────────┘
        │ QUERY 路径                                │ CONFIG 路径
@@ -46,9 +46,13 @@
   │  kb_document     │  │  vector_store (PG)  │  │  sop_vector_store    │
   │  文档元数据      │  │  内部文档 HNSW索引   │  │  SOP文档 HNSW索引    │
   └──────────────────┘  └─────────────────────┘  └──────────────────────┘
+  ┌──────────────────┐  ┌─────────────────────┐  ┌──────────────────────┐
+  │agent_execution   │  │  skill_workflow     │  │ sop_skill_binding    │
+  │CONFIG执行轨迹    │  │  候选/激活流程      │  │ SOP片段-流程绑定     │
+  └──────────────────┘  └─────────────────────┘  └──────────────────────┘
   ┌──────────────────┐  ┌─────────────────────┐
   │  mcp_call_log    │  │  Redis              │
-  │  操作审计日志    │  │  Token缓存 + 分布式锁│
+  │  预留审计日志    │  │  Token缓存 + 分布式锁│
   └──────────────────┘  └─────────────────────┘
 ```
 
@@ -58,13 +62,14 @@
 |------|---------|
 | **BERT/LLM 双层意图识别** | BERT REST API（主路径，<50ms）→ LLM Few-Shot（降级）→ 默认 QUERY（兜底），置信度阈值可配 |
 | **双路由 RAG** | QUERY → 内部文档库（docVectorStore）；CONFIG → SOP 文档库（sopVectorStore） |
-| **Multi-Agent 链** | Planner（步骤拆分）→ Supervisor（完整性校验 + 最多2次重规划）→ Skill（MCP Tool Calling）|
+| **Multi-Agent 链** | CONFIG 固定走 SOP RAG → Planner（步骤拆分）→ Rule Supervisor（规则分 + 动作对齐分）→ LLM Supervisor（灰区兜底）→ Skill（MCP Tool Calling）|
+| **Skill 沉淀** | CONFIG 执行轨迹落库，前端确认成功后生成 `CANDIDATE` 流程，并绑定 SOP chunk，便于后续分析和治理 |
 | **MCP 工具调用** | Spring AI `@Tool` 注解封装 7 个营销 API，LLM 自主参数绑定执行 |
-| **混合检索（Hybrid Search）** | 向量语义检索 + PostgreSQL BM25 全文检索 + RRF 融合排序 |
+| **混合检索（Hybrid Search）** | 向量语义检索 + PostgreSQL 全文检索（`ts_rank_cd`）+ RRF 融合排序 |
 | **向量语义缓存** | 余弦相似度匹配（阈值 0.95），LRU + TTL 双淘汰，`ReentrantReadWriteLock` 线程安全 |
 | **分布式 Token 刷新** | Redis 缓存 + Redisson 分布式锁 + Double-Check + 提前刷新窗口 + 本地降级 |
 | **并发 RAG 检索** | `CompletableFuture.supplyAsync()` 并发执行上下文检索与来源查询，延迟降低 43% |
-| **SSE 流式输出** | Token 级实时推送（VirtualThread），支持意图标签、Agent 步骤进度实时展示 |
+| **SSE 流式输出** | Token 级实时推送（专用 SSE 线程池），支持意图标签、Agent 步骤进度实时展示 |
 | **三种文档录入** | 文件上传（PDF/DOCX/TXT/MD）、URL 抓取（Jsoup 正文提取）、RPC 推送（外部系统集成）|
 | **多格式文档解析** | Apache Tika（通用）+ PDFBox（PDF）+ Apache POI（Word），SHA-256 去重，TokenTextSplitter 智能分块 |
 | **全栈 AI 评测体系** | 6 个维度评测类（意图/RAG/向量缓存/Planner/Supervisor/Agent E2E）+ Maven Tag 分层运行 |
@@ -93,9 +98,10 @@ knowledge-base/
     │   │   ├── RedisConfig.java         # Redis Template + Redisson 分布式锁配置
     │   │   └── AsyncConfig.java         # ragExecutor 线程池（并发检索）
     │   ├── controller/
-    │   │   ├── ChatController.java      # 问答 API（意图路由 + SSE，VirtualThread 执行）
+    │   │   ├── ChatController.java      # 问答 API（意图路由 + SSE，异步线程执行）
     │   │   ├── DocumentController.java  # 文档管理 API（文件上传 + URL录入 + RPC录入）
-    │   │   └── CacheController.java     # 缓存管理 API（stats/clear/evict-expired）
+    │   │   ├── CacheController.java     # 缓存管理 API（stats/clear/evict-expired）
+    │   │   └── AgentExecutionController.java # CONFIG 执行确认/问题反馈 API
     │   ├── intent/                      # 意图识别模块
     │   │   ├── IntentClassifierService  # 统一入口：BERT → LLM → QUERY 保守降级
     │   │   ├── BertIntentClassifier     # BERT FastAPI REST 调用（主路径）
@@ -106,10 +112,13 @@ knowledge-base/
     │   ├── agent/                       # Multi-Agent 模块
     │   │   ├── ConfigAgentOrchestrator  # 编排：SOP→Planner→Supervisor→Skill
     │   │   ├── PlannerAgent             # 步骤拆分 + replan（JSON 输出）
-    │   │   ├── SupervisorAgent          # 步骤完整性校验（触发 replan）
+    │   │   ├── SupervisorAgent          # LLM 步骤完整性复核（灰区兜底）
     │   │   ├── SkillAgent               # MCP Tool Calling 逐步执行 + SSE 推送
+    │   │   ├── SkillWorkflowMatcher     # 流程匹配器（保留模块，当前主链路不调用）
+    │   │   ├── SkillWorkflowMatch       # 流程匹配结果
+    │   │   ├── rule/                    # 活动类型推断、候选工具解析、规则评分、对齐评分
     │   │   ├── PlanStep                 # 步骤模型：stepId/action/description/params/dependsOn
-    │   │   └── ValidationResult        # Supervisor 校验结果：complete/missingSteps
+    │   │   └── ValidationResult         # Supervisor 校验结果：complete/missingSteps
     │   ├── mcp/                         # MCP 工具模块
     │   │   ├── MarketingMcpTools        # @Tool 注解工具集（7 个营销 API）
     │   │   └── MarketingApiClient       # RestClient 封装 HTTP 接口（含自动 Token 注入）
@@ -119,7 +128,7 @@ knowledge-base/
     │   │   ├── MarketingDocRagService   # 内部文档 RAG（QUERY 路径，含向量缓存）
     │   │   ├── SopRagService            # SOP 文档 RAG（CONFIG 路径）
     │   │   ├── DocumentService          # 文档解析 + 分块 + 向量化入库（三种录入方式）
-    │   │   ├── HybridSearchService      # 混合检索：向量 + BM25 + RRF 融合
+    │   │   ├── HybridSearchService      # 混合检索：向量 + PostgreSQL 全文检索 + RRF 融合
     │   │   └── VectorCacheService       # 语义缓存：LRU+TTL + ReadWriteLock
     │   ├── token/
     │   │   ├── TokenRefreshService      # 分布式 Token 管理（Redis+Redisson双重锁）
@@ -128,6 +137,10 @@ knowledge-base/
     │   │   └── TokenRefreshException    # Token 获取失败异常
     │   ├── model/
     │   │   ├── KbDocument               # 文档元数据实体（JPA，含 sourceType/sourceUrl/sourceSystem）
+    │   │   ├── AgentExecutionTrace      # CONFIG 执行轨迹（待确认/已确认/已反馈问题）
+    │   │   ├── SkillWorkflow            # 用户确认后沉淀的候选/激活流程
+    │   │   ├── SopSkillBinding          # SOP chunk 与 SkillWorkflow 的绑定关系
+    │   │   ├── SopChunkReference        # SOP RAG 命中片段快照
     │   │   ├── UrlIngestRequest         # URL 录入请求 DTO
     │   │   ├── RpcIngestRequest         # RPC 录入请求 DTO
     │   │   ├── CachedQuestion           # 缓存条目（向量 + LRU 元数据）
@@ -141,10 +154,13 @@ knowledge-base/
     │   │   ├── ParserFactory            # 按文件扩展名选择解析器
     │   │   └── UrlFetcher               # URL 抓取（JDK HttpClient + Jsoup，防 SSRF）
     │   └── repository/
-    │       └── DocumentMetaRepository   # JPA Repository（kb_document 表）
+    │       ├── DocumentMetaRepository   # kb_document 表
+    │       ├── AgentExecutionTraceRepository # agent_execution_trace 表
+    │       ├── SkillWorkflowRepository  # skill_workflow 表
+    │       └── SopSkillBindingRepository# sop_skill_binding 表
     ├── main/resources/
     │   ├── application.yml              # 全量配置（BERT/Agent/MCP/Hybrid/Cache/Token/URL录入）
-    │   ├── schema.sql                   # 初始化脚本（kb_document / mcp_call_log 表 + 索引）
+    │   ├── schema.sql                   # 初始化脚本（文档元数据 / Agent轨迹 / Skill沉淀等表）
     │   └── static/index.html            # 前端 UI（意图标签 + Agent 步骤面板 + 三种文档录入）
     └── test/
         ├── java/com/kb/
@@ -244,6 +260,7 @@ cd bert-service
 pip install -r requirements.txt
 
 # 复制训练数据并执行 fine-tune（约 5~10 分钟，GPU 约 1~2 分钟）
+mkdir -p data model
 cp ../src/test/resources/eval/intent_dataset.json data/
 python train.py
 
@@ -325,6 +342,13 @@ curl -X POST http://localhost:8080/api/documents/ingest/rpc \
 | POST | `/api/cache/clear` | 清空所有语义缓存 |
 | POST | `/api/cache/evict-expired` | 清理已过期缓存条目 |
 
+### Agent 执行反馈
+
+| Method | URL | 说明 |
+|--------|-----|------|
+| POST | `/api/agent/executions/{executionId}/confirm-success` | 用户确认 CONFIG 流程符合预期，后端沉淀为 `CANDIDATE` SkillWorkflow，并写入 SOP-Skill 绑定 |
+| POST | `/api/agent/executions/{executionId}/report-problem` | 用户反馈 CONFIG 流程存在问题，后端标记本次执行轨迹为 `REPORTED_PROBLEM` |
+
 ### SSE 事件类型
 
 **公共事件（所有路径）：**
@@ -361,8 +385,8 @@ event: step-start    → 步骤开始
 event: step-result   → 步骤完成结果
   data: {"stepId":1,"result":"活动创建成功，ID=ACT_001","success":true}
 
-event: agent-done    → Agent 链全部完成
-  data: {"message":"所有步骤执行完成","totalSteps":3}
+event: agent-done    → Agent 链全部完成，若包含 executionId 则前端可展示确认按钮
+  data: {"message":"所有步骤执行完成","totalSteps":3,"executionId":"uuid","requiresConfirmation":true}
 ```
 
 ---
@@ -399,28 +423,45 @@ IntentClassifierService
 用户配置类请求（如"创建双十一满减活动"）
     │
     ▼ Step 1: SOP RAG 检索
-    SopRagService.retrieveAndBuildSopContext(userQuery)
+    SopRagService.retrieveSopChunks(userQuery)
     → sopVectorStore 向量相似度检索（阈值 0.60）
     → SSE: event:sop-sources
     │
     ▼ Step 2: Planner Agent
     PlannerAgent.plan(userQuery, sopContext)
-    → LLM 解析需求 + SOP 上下文，输出 JSON 步骤数组
+    → ConfigActionInferencer 识别活动类型（FULL_REDUCTION / COUPON / DISCOUNT / GIFT 等）
+    → ToolSetResolver 按活动类型 + 动作/关键词召回本次候选 MCP 工具
+    → LLM 基于候选工具 + SOP 上下文输出 JSON 步骤数组
     → 步骤含：stepId / action / description / params / dependsOn
     → SSE: event:plan
     │
-    ▼ Step 3: Supervisor Agent（最多 2 次重规划）
+    ▼ Step 3: Rule Supervisor（最多 2 次重规划）
+    RuleBasedPlanValidator.validate(userQuery, steps)
+    → Rule Guard：参数边界、候选工具白名单、依赖合法性
+    → Action Align：actionCoverage * 0.70 + keywordOverlap * 0.30
+    → supervisorScore = ruleScore * 0.50 + alignScore * 0.50
+    → 高分直接通过；低分直接 replan；中间态进入 LLM 复核
+    → SSE: event:agent-status(stage=supervisor-rule)
+    │
+    ▼ Step 4: LLM Supervisor（仅规则评分灰区）
     SupervisorAgent.validate(userQuery, steps)
     → LLM 审核步骤完整性和依赖关系
-    → 发现缺失 → PlannerAgent.replan() → 再次校验
+    → 发现缺失 → PlannerAgent.replan() → 再次进入 Rule Supervisor
     → SSE: event:agent-status
     │
-    ▼ Step 4: Skill Agent（MCP Tool Calling）
+    ▼ Step 5: Skill Agent（MCP Tool Calling）
     SkillAgent.execute(steps, emitter)
     → 逐步骤调用 ChatClient + @Tool 工具
     → LLM 自主选择工具并绑定参数
     → MarketingApiClient 执行实际 HTTP 请求（含 Token 自动刷新）
-    → SSE: event:step-start / event:step-result / event:agent-done
+    → SSE: event:step-start / event:step-result / event:agent-done（含 executionId / requiresConfirmation）
+    │
+    ▼ Step 6: 用户确认反哺 Skill
+    前端展示"本次流程是否符合预期？"
+    → 成功：POST /api/agent/executions/{executionId}/confirm-success
+    → 后端保存为 CANDIDATE skill_workflow，并写入 sop_skill_binding
+    → 后续相似请求优先尝试复用已沉淀步骤
+    → 有问题：POST /api/agent/executions/{executionId}/report-problem
 ```
 
 ### QUERY 路径：并发 RAG 问答
@@ -433,7 +474,7 @@ IntentClassifierService
     │     → VectorCacheService 语义缓存命中检查（余弦相似度 > 0.95）
     │     → 未命中 → HybridSearchService.hybridSearch()
     │           ├── vectorStore.similaritySearch()（向量语义）
-    │           ├── JdbcTemplate BM25 全文检索
+    │           ├── JdbcTemplate PostgreSQL 全文检索
     │           └── RRF 融合排序 → Top-K 结果
     │     → 构建 SystemPrompt 上下文
     │
@@ -608,6 +649,8 @@ AgentE2EEvaluationTest：
 | `createCoupon` | POST `/api/v1/coupons` | 创建优惠券（关联活动）|
 | `configureActivityRules` | POST `/api/v1/activities/{id}/rules` | 配置满减/折扣/赠品规则 |
 
+Planner 不直接暴露全量工具列表。CONFIG 请求会先通过 `ConfigActionInferencer` 推断活动类型，再由 `ToolSetResolver` 从 `mcp_tool_definition` 表中按活动类型、动作和关键词召回候选工具；Planner 只能从候选工具中选择 action。启动时会对缺失的默认 7 个工具做幂等 seed，后续变更工具描述、活动类型、标签、参数 schema 或接口 path 时优先改库表。
+
 ---
 
 ## 配置参数
@@ -626,10 +669,10 @@ AgentE2EEvaluationTest：
 |--------|--------|------|
 | `kb.hybrid.enabled` | true | 是否启用混合检索 |
 | `kb.hybrid.vector-weight` | 0.5 | 向量检索权重 |
-| `kb.hybrid.keyword-weight` | 0.5 | BM25 关键词检索权重 |
+| `kb.hybrid.keyword-weight` | 0.5 | PostgreSQL 全文检索权重 |
 | `kb.hybrid.rrf-k` | 60 | RRF 融合算法参数 |
 | `kb.hybrid.vector-top-k` | 20 | 向量检索候选数 |
-| `kb.hybrid.keyword-top-k` | 20 | BM25 检索候选数 |
+| `kb.hybrid.keyword-top-k` | 20 | 全文检索候选数 |
 
 ### 向量语义缓存
 
@@ -654,6 +697,11 @@ AgentE2EEvaluationTest：
 |--------|--------|------|
 | `agent.planner.max-steps` | 10 | Planner 最多拆分步骤数 |
 | `agent.supervisor.max-replan-count` | 2 | Supervisor 触发重规划的最大次数 |
+| `agent.supervisor.rule-block-threshold` | 0.70 | 规则安全分低于此值时直接重规划/阻断 |
+| `agent.supervisor.align-replan-threshold` | 0.60 | 动作/关键词对齐分低于此值时直接重规划 |
+| `agent.supervisor.align-llm-threshold` | 0.85 | 对齐分低于此值且未硬拦截时进入 LLM 复核 |
+| `agent.supervisor.pass-threshold` | 0.88 | 综合分高于此值时跳过 LLM 直接通过 |
+| `agent.supervisor.min-discount-rate` | 0.50 | 折扣率下限，低于该值触发规则违规 |
 
 ### 分布式 Token 刷新
 
@@ -729,7 +777,11 @@ AgentE2EEvaluationTest：
 | `kb_document` | 文档元数据（filename / file_hash / status / chunk_count / **source_type / source_url / source_system**）|
 | `vector_store` | 内部文档向量表（Spring AI 自动建表，HNSW 索引，供 QUERY 路径检索）|
 | `sop_vector_store` | SOP 文档向量表（Spring AI 自动建表，HNSW 索引，供 CONFIG 路径检索）|
-| `mcp_call_log` | MCP 工具调用审计日志（query / intent / plan_steps / exec_result / status）|
+| `agent_execution_trace` | CONFIG 链路执行轨迹（user_query / sop_sources_json / sop_matches_json / plan_steps_json / status）|
+| `skill_workflow` | 用户确认成功后沉淀的候选/激活流程（intent_signature / actions_signature / hit_count）|
+| `sop_skill_binding` | SOP chunk 与 SkillWorkflow 绑定关系（sop_chunk_id / skill_workflow_id / confidence / hit_count）|
+| `mcp_tool_definition` | MCP 工具定义元数据（tool_name / activity_types / tags / params_json / method / path / status）|
+| `mcp_call_log` | 预留 MCP 工具调用审计日志表（schema 已建表，当前主链路以 `agent_execution_trace` 为准）|
 
 `kb_document.source_type` 枚举值：
 - `FILE`：文件上传（multipart）
@@ -756,6 +808,10 @@ AgentE2EEvaluationTest：
 - **读锁**：多线程并发遍历缓存查找相似问题
 - **写锁**：LRU 移头 + 新增写入时独占，保证一致性
 - **死锁规避**：读锁内发现命中后先释放再申请写锁，避免锁升级
+
+### Skill 沉淀
+
+CONFIG 链路执行完成后，前端会基于 `agent-done.executionId` 展示确认入口。用户确认成功后，系统将本次执行轨迹保存为 `skill_workflow` 候选流程，并把本次命中的 SOP chunk 写入 `sop_skill_binding`。当前主链路不再优先复用这些流程，而是固定从 SOP 进入 Planner/Supervisor/Skill。
 
 ### BERT + LLM 双层意图识别
 
